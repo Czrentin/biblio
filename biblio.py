@@ -4,6 +4,7 @@
 Usage :
     python3 biblio/biblio.py            # traite tous les PDF de ~/Downloads
     python3 biblio/biblio.py fichier.pdf [...]   # traite des fichiers précis
+    python3 biblio/biblio.py -j 4       # 4 fichiers en parallèle
 
 Pour chaque PDF :
   1. compression Ghostscript adaptative : meilleure qualité possible
@@ -12,12 +13,14 @@ Pour chaque PDF :
   3. rangement dans Livres/<Série>/, original mis à la corbeille
 """
 
+import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from pypdf import PdfReader, PdfWriter
@@ -168,9 +171,41 @@ def corbeille(p: Path):
     subprocess.run(["osascript", "-e", script], capture_output=True)
 
 
+def traiter(p: Path, serie: str, auteur: str | None, titre: str) -> str:
+    """Compresse, tague et range un PDF. Renvoie la ligne de bilan."""
+    dest_dir = LIVRES / serie
+    dest = dest_dir / f"{titre}.pdf"
+    if dest.exists():
+        return f"⏭  {titre} : existe déjà dans {serie}/, ignoré"
+    taille_avant = taille_mo(p)
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+        tmp = Path(tf.name)
+    try:
+        reglage = compresser_adaptatif(p, tmp)
+        ecrire_metadata(tmp, titre, auteur)
+        dest_dir.mkdir(exist_ok=True)
+        shutil.move(str(tmp), dest)
+        corbeille(p)
+        return (f"✓ {p.name} ({taille_avant:.0f} Mo) → "
+                f"{dest.relative_to(LIVRES)} ({taille_mo(dest):.0f} Mo, {reglage})")
+    except Exception as e:
+        tmp.unlink(missing_ok=True)
+        return f"✗ {p.name} : échec : {e} — original intact"
+
+
 def main():
-    if len(sys.argv) > 1:
-        pdfs = [Path(a).expanduser().resolve() for a in sys.argv[1:]]
+    parser = argparse.ArgumentParser(
+        description="Compresse, tague et range les PDF de ~/Downloads.")
+    parser.add_argument("fichiers", nargs="*", type=Path,
+                        help="PDF à traiter (défaut : tous ceux de ~/Downloads)")
+    parser.add_argument("-j", "--jobs", type=int,
+                        default=max(1, (os.cpu_count() or 2) // 2),
+                        help="nombre de fichiers traités en parallèle "
+                             "(défaut : moitié des cœurs)")
+    args = parser.parse_args()
+
+    if args.fichiers:
+        pdfs = [p.expanduser().resolve() for p in args.fichiers]
     else:
         pdfs = sorted(DOWNLOADS.glob("*.pdf"))
 
@@ -209,25 +244,12 @@ def main():
         print("Annulé.")
         return
 
-    for p, serie, auteur, titre in plan:
-        dest_dir = LIVRES / serie
-        dest = dest_dir / f"{titre}.pdf"
-        if dest.exists():
-            print(f"\n⏭  {titre} : existe déjà dans {serie}/, ignoré")
-            continue
-        print(f"\n→ {p.name} ({taille_mo(p):.0f} Mo)")
-        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
-            tmp = Path(tf.name)
-        try:
-            reglage = compresser_adaptatif(p, tmp)
-            ecrire_metadata(tmp, titre, auteur)
-            dest_dir.mkdir(exist_ok=True)
-            shutil.move(str(tmp), dest)
-            print(f"   ✓ {taille_mo(dest):.0f} Mo ({reglage}) → {dest.relative_to(LIVRES)}")
-            corbeille(p)
-        except Exception as e:
-            tmp.unlink(missing_ok=True)
-            print(f"   ✗ échec : {e} — original intact")
+    jobs = max(1, min(args.jobs, len(plan)))
+    print(f"\nTraitement ({jobs} en parallèle)…\n")
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futurs = [pool.submit(traiter, *entree) for entree in plan]
+        for futur in as_completed(futurs):
+            print(f"  {futur.result()}")
 
     print("\nTerminé.")
 

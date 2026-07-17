@@ -14,6 +14,13 @@ Ou sur des fichiers précis :
 python3 ~/Documents/Livres/biblio/biblio.py ~/Downloads/monlivre.pdf
 ```
 
+Les fichiers sont traités **en parallèle** (par défaut : moitié des cœurs
+du Mac). L'option `-j` règle le nombre de traitements simultanés :
+
+```sh
+python3 ~/Documents/Livres/biblio/biblio.py -j 4
+```
+
 Pour chaque série détectée, le script demande **une fois** de confirmer le
 nom de la série et l'auteur (entrée = garder la valeur proposée, les
 auteurs connus viennent de `series.json`). Les titres sont ensuite générés
